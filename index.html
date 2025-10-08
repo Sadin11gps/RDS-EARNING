@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RDS Earning — Telegram User</title>
+<style>
+body{font-family:Arial,system-ui;background:#f6f8fb;color:#111;margin:0;padding:12px;}
+.wrap{max-width:720px;margin:0 auto;}
+.card{background:#fff;padding:12px;border-radius:10px;box-shadow:0 6px 18px rgba(12,17,23,0.06);margin-bottom:12px;}
+button{padding:10px 14px;border-radius:8px;border:none;background:#0ea5a4;color:#fff;cursor:pointer;}
+.small{font-size:13px;color:#666;}
+.task{border:1px solid #eee;padding:10px;border-radius:8px;margin-bottom:8px;background:#fff;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="status" class="card small">Initializing…</div>
+
+  <div id="profileCard" class="card" style="display:none">
+    <div id="profileInfo"></div>
+    <div class="small">Balance: <strong id="balance">0</strong> TK</div>
+  </div>
+
+  <div id="tasksCard" class="card" style="display:none">
+    <h3>Available Tasks</h3>
+    <div id="tasksList"></div>
+  </div>
+
+  <div id="historyCard" class="card" style="display:none">
+    <h3>Task History</h3>
+    <div id="historyList"></div>
+  </div>
+
+  <div id="withdrawCard" class="card" style="display:none">
+    <h3>Withdraw</h3>
+    <div class="small">Minimum: <span id="minWithdrawUI">165</span> TK — Fee: <span id="feeUI">10%</span></div>
+    <input id="withdrawAmount" type="number" placeholder="Amount (TK)" style="width:100%;padding:10px;border-radius:8px;border:1px solid #ddd;margin-top:8px">
+    <button id="withdrawBtn">Request Withdraw</button>
+  </div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-auth-compat.js"></script>
+
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyA0uzJ70wpUuFrpXrTLyBm6wOOdDFKg3DE",
+  authDomain: "rds-earning-bot.firebaseapp.com",
+  databaseURL: "https://rds-earning-bot-default-rtdb.firebaseio.com",
+  projectId: "rds-earning-bot",
+  storageBucket: "rds-earning-bot.firebasestorage.app",
+  messagingSenderId: "786790256335",
+  appId: "1:786790256335:web:23da9bc1b093968fbd71ba",
+  measurementId: "G-51FMQFH3N9"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.firestore();
+
+function getTelegramUserUnsafe(){
+  try{
+    if(window.Telegram && Telegram.WebApp && Telegram.WebApp.initDataUnsafe && Telegram.WebApp.initDataUnsafe.user){
+      return Telegram.WebApp.initDataUnsafe.user;
+    }
+    const urlParams = new URLSearchParams(location.search);
+    const tg = urlParams.get('tg_id') || urlParams.get('start');
+    if(tg) return {id: tg, first_name: 'TGUser'};
+  }catch(e){}
+  return null;
+}
+
+const TASKS = Array.from({length:10}, (_,i)=>({id:`task_${i+1}`, title:`Task ${i+1}`, reward:1.5, link:'https://otieu.com/4/10007498'}));
+const MIN_WITHDRAW_DEFAULT = 165;
+const WITHDRAW_FEE_PCT_DEFAULT = 10;
+
+let TG_USER = null;
+let userDocRef = null;
+
+(async function init(){
+  document.getElementById('status').innerText = 'Detecting Telegram user…';
+  TG_USER = getTelegramUserUnsafe();
+  if(!TG_USER){
+    document.getElementById('status').innerText = 'Not opened from Telegram Mini App.';
+    const ask = prompt('Enter your Telegram ID for demo:');
+    if(!ask) return document.getElementById('status').innerText='No Telegram user. Stopped.';
+    TG_USER = {id: ask, first_name: 'Guest', username: null};
+  }
+  document.getElementById('status').innerText = `Hello ${TG_USER.first_name} — initializing profile…`;
+  await ensureUserRecord();
+  renderProfile();
+  renderTasks();
+  loadHistory();
+  loadSettingsUI();
+  document.getElementById('profileCard').style.display='block';
+  document.getElementById('tasksCard').style.display='block';
+  document.getElementById('historyCard').style.display='block';
+  document.getElementById('withdrawCard').style.display='block';
+})();
+
+async function ensureUserRecord(){
+  const uid = `tg_${TG_USER.id}`;
+  userDocRef = db.collection('users').doc(uid);
+  const snap = await userDocRef.get();
+  if(!snap.exists){
+    await userDocRef.set({
+      tg_id: String(TG_USER.id),
+      name: TG_USER.first_name || '',
+      username: TG_USER.username || '',
+      balance: 0,
+      referralCode: `ref_${TG_USER.id}`,
+      referredBy: null,
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+  } else {
+    await userDocRef.update({name: TG_USER.first_name || '', username: TG_USER.username || ''}).catch(()=>{});
+  }
+}
+
+async function renderProfile(){
+  const doc = await userDocRef.get();
+  const data = doc.data() || {};
+  document.getElementById('profileInfo').innerHTML = `<strong>${data.name||''}${data.username? ' (@'+data.username+')':''}</strong><div class="small">Referral: ${data.referralCode||'-'}</div>`;
+  document.getElementById('balance').innerText = (data.balance||0).toFixed(2);
+}
+
+async function loadSettingsUI(){
+  const sDoc = await db.collection('settings').doc('app_settings').get().catch(()=>null);
+  const s = sDoc && sDoc.exists ? sDoc.data() : null;
+  const minW = s ? (s.min_withdraw||MIN_WITHDRAW_DEFAULT): MIN_WITHDRAW_DEFAULT;
+  const fee = s ? (s.withdraw_fee||WITHDRAW_FEE_PCT_DEFAULT): WITHDRAW_FEE_PCT_DEFAULT;
+  document.getElementById('minWithdrawUI').innerText = minW;
+  document.getElementById('feeUI').innerText = fee + '%';
+}
+
+function renderTasks(){
+  const wrap = document.getElementById('tasksList');
+  wrap.innerHTML = '';
+  TASKS.forEach((t, idx)=>{
+    const el = document.createElement('div');
+    el.className = 'task';
+    el.innerHTML = `<strong>${t.title}</strong> <span class="small"> - ${t.reward} TK</span>
+      <div style="margin-top:8px"><button onclick="startTask('${t.id}')">Open & Submit</button></div>`;
+    wrap.appendChild(el);
+  });
+}
+
+async function startTask(taskId){
+  // check duplicate
+  const existsSnap = await db.collection('task_submissions')
+    .where('tg_id','==',String(TG_USER.id))
+    .where('task_id','==',taskId)
+    .where('status','in',['Pending','Approved'])
+    .get();
+  if(!existsSnap.empty) return alert('You already submitted this task!');
+
+  const task = TASKS.find(x=>x.id===taskId);
+  if(!task) return;
+  const url = task.link + `?user=${TG_USER.id}`;
+  window.open(url, '_blank');
+
+  await db.collection('task_submissions').add({
+    tg_id: String(TG_USER.id),
+    task_id: task.id,
+    task_title: task.title,
+    reward: task.reward,
+    screenshot_url: null,
+    status: 'Pending',
+    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+  });
+  alert('Task opened. It will appear in history as Pending. Admin will approve it.');
+  loadHistory();
+}
+
+async function loadHistory(){
+  const wrap = document.getElementById('historyList');
+  wrap.innerHTML = 'Loading…';
+  const snap = await db.collection('task_submissions').where('tg_id','==',String(TG_USER.id)).orderBy('createdAt','desc').limit(50).get();
+  wrap.innerHTML = '';
+  snap.forEach(doc=>{
+    const d = doc.data();
+    const el = document.createElement('div');
+    el.className='task';
+    el.innerText = `${d.task_title} — ${d.reward} TK — ${d.status}`;
+    wrap.appendChild(el);
+  });
+  renderProfile();
+}
+
+document.getElementById('withdrawBtn').addEventListener('click', async ()=>{
+  const amount = parseFloat(document.getElementById('withdrawAmount').value);
+  if(!amount || amount<=0) return alert('Enter valid amount');
+  const sDoc = await db.collection('settings').doc('app_settings').get().catch(()=>null);
+  const s = sDoc && sDoc.exists ? sDoc.data() : null;
+  const minWithdraw = s ? (s.min_withdraw || MIN_WITHDRAW_DEFAULT) : MIN_WITHDRAW_DEFAULT;
+  const feePct = s ? (s.withdraw_fee || WITHDRAW_FEE_PCT_DEFAULT) : WITHDRAW_FEE_PCT_DEFAULT;
+  const userSnap = await userDocRef.get();
+  const user = userSnap.data();
+  const bal = user.balance || 0;
+  if(amount > bal) return alert('Insufficient balance');
+  if(amount < minWithdraw) return alert('Minimum withdraw is ' + minWithdraw);
+  const fee = Math.round(amount * (feePct/100) * 100)/100;
+  await db.collection('withdrawals').add({
+    tg_id: String(TG_USER.id),
+    amount,
+    fee,
+    status: 'Pending',
+    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+  });
+  alert('Withdraw request submitted. Admin will approve it.');
+  renderProfile();
+  loadHistory();
+});
+</script>
+</body>
+</html>
